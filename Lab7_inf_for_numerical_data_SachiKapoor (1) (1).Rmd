@@ -1,0 +1,168 @@
+---
+title: "DATA 606 - Lab 7: Inference for Numerical Data (Q&A Version)"
+author: "Sachi Kapoor"
+date: "`r format(Sys.Date())`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    number_sections: true
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, cache = FALSE)
+options(dplyr.width = Inf)
+set.seed(60607)
+```
+
+# Load packages
+
+```{r packages}
+# install.packages(c("tidyverse","infer","openintro")) # <-- run once if needed
+library(tidyverse)
+library(infer)
+suppressPackageStartupMessages(library(openintro))
+```
+
+# Load data (robust, low-memory, with column-name fixes)
+
+```{r load-data}
+# Load 'nc' from openintro or tiny RData fallback
+if (!exists("nc")) {
+  if ("package:openintro" %in% search() && "nc" %in% data(package = "openintro")$results[, "Item"]) {
+    data(nc, package = "openintro")
+  } else {
+    tmp <- "nc.RData"
+    if (!file.exists(tmp)) {
+      download.file("https://www.openintro.org/stat/data/nc.RData", destfile = tmp, mode = "wb")
+    }
+    load(tmp)  # loads nc
+  }
+}
+
+# If dataset has 'mage' but not 'age', create age
+if (!"age" %in% names(nc) && "mage" %in% names(nc)) {
+  nc <- nc %>% mutate(age = mage)
+}
+
+# Keep only columns we actually need (use any_of so it's safe)
+nc <- nc %>%
+  select(any_of(c("weight","habit","age","weeks","parity","gained","premie"))) %>%
+  drop_na(weight, habit)
+
+glimpse(nc)
+```
+
+# Q1. Identify variables and types
+
+**Answer:**  
+- Response: `weight` (numeric).  
+- Explanatory: `habit` (`smoker`/`nonsmoker`, categorical).
+
+# Q2. Research question
+
+Do babies of mothers who **smoke** have a **different average** birth weight than those of **non-smokers**?
+
+# Q3. EDA
+
+## 3a) Group summaries
+
+```{r group-summaries}
+group_summ <- nc %>%
+  group_by(habit) %>%
+  summarise(n = n(),
+            mean_weight = mean(weight),
+            sd_weight = sd(weight),
+            .groups = "drop")
+group_summ
+```
+
+**Auto-filled:** Smokers `r group_summ$n[group_summ$habit=="smoker"]`, mean `r signif(group_summ$mean_weight[group_summ$habit=="smoker"],3)`; Non-smokers `r group_summ$n[group_summ$habit=="nonsmoker"]`, mean `r signif(group_summ$mean_weight[group_summ$habit=="nonsmoker"],3)`.
+
+## 3b) Plots
+
+```{r hist-weight, fig.width=6, fig.height=4}
+ggplot(nc, aes(x = weight)) + geom_histogram(bins = 30) +
+  labs(title="Distribution of Birth Weight", x="Birth weight (lbs)", y="Count")
+```
+
+```{r boxplot-habit, fig.width=6, fig.height=4}
+ggplot(nc, aes(x = habit, y = weight)) + geom_boxplot() +
+  labs(title="Birth Weight by Smoking Status", x="Smoking habit", y="Birth weight (lbs)")
+```
+
+# Q4. Hypotheses
+
+- **H0:** \\\( \mu_S - \mu_N = 0 \\\)  
+- **HA:** \\\( \mu_S - \mu_N \neq 0 \\\)
+
+# Q5. Observed statistic
+
+```{r observed-stat}
+obs_diff <- nc %>%
+  specify(response = weight, explanatory = habit) %>%
+  calculate(stat = "diff in means", order = c("smoker","nonsmoker"))
+obs_diff
+```
+
+Observed difference (smoker − nonsmoker): **`r signif(as.numeric(obs_diff),3)` lbs**.
+
+# Q6. Conditions
+
+- Independence within/between groups reasonable.
+- Group sizes: `r paste(group_summ$habit, group_summ$n, collapse=", ")` (both > 30) ⇒ CLT applies.
+
+# Q7. Permutation test
+
+```{r perm-test}
+null_dist <- nc %>%
+  specify(response = weight, explanatory = habit) %>%
+  hypothesize(null = "independence") %>%
+  generate(reps = 5000, type = "permute") %>%
+  calculate(stat = "diff in means", order = c("smoker","nonsmoker"))
+
+p_val <- null_dist %>% get_p_value(obs_stat = obs_diff, direction = "two_sided")
+p_val
+```
+
+```{r perm-plot, fig.width=6, fig.height=4}
+visualize(null_dist) +
+  shade_p_value(obs_stat = obs_diff, direction = "two_sided") +
+  labs(title="Null Distribution (Permutation Test)")
+```
+
+Two-sided **p-value = `r signif(p_val$p_value,3)`**.
+
+# Q8. 95% CIs
+
+```{r ci-bootstrap}
+boot_dist <- nc %>%
+  specify(response = weight, explanatory = habit) %>%
+  generate(reps = 3000, type = "bootstrap") %>%
+  calculate(stat = "diff in means", order = c("smoker","nonsmoker"))
+boot_ci <- boot_dist %>% get_confidence_interval(level = 0.95, type = "percentile")
+boot_ci
+```
+
+```{r ci-t}
+tt <- t.test(weight ~ habit, data = nc, var.equal = FALSE)
+tt$conf.int
+```
+
+Bootstrap 95% CI: **`r paste0("[", signif(boot_ci$lower_ci,3), ", ", signif(boot_ci$upper_ci,3), "]")`**;  
+Welch t 95% CI: **`r paste0("[", signif(tt$conf.int[1],3), ", ", signif(tt$conf.int[2],3), "]")`**.
+
+# Q9. Interpretation 
+
+- p-value **`r signif(p_val$p_value,3)`** ⇒ probability of seeing a difference ≥ **`r signif(as.numeric(obs_diff),3)`** if H0 true.  
+- 95% CI `r paste0("[", signif(boot_ci$lower_ci,3), ", ", signif(boot_ci$upper_ci,3), "]")` `r ifelse(boot_ci$lower_ci * boot_ci$upper_ci > 0, "does not include", "includes")` 0 ⇒ `r ifelse(boot_ci$lower_ci * boot_ci$upper_ci > 0, "evidence of a true difference", "little evidence of a difference")`.
+-Because the estimated difference (smoker − non-smoker) is negative, babies of smokers weigh less on average than babies of non-smokers.
+
+# Cleanup
+
+```{r cleanup}
+rm(list = setdiff(ls(), c("obs_diff","p_val","boot_ci","tt","group_summ")))
+gc()
+sessionInfo()
+```
